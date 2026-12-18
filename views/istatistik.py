@@ -36,6 +36,7 @@ from fpldraft.ui import (
     load_transactions,
     render_squad,
 )
+from fpldraft.ui import insight_card
 
 C = ctx()
 team_id, league_id, event = C["team_id"], C["league_id"], C["event"]
@@ -52,6 +53,47 @@ try:
     initial_live = load_live_bundle(league_id, event, entry_pairs)
 except DraftAPIError:
     initial_live = {"scores": {}, "owned": []}
+
+# ---------------------------------------------------------- 4 içgörü kartı
+def _insight_cards() -> list[str]:
+    cards: list[str] = []
+    try:
+        luck = luck_table(details)
+        if not luck.empty and {"Takım", "Şans"} <= set(luck.columns):
+            top = luck.sort_values("Şans", ascending=False).iloc[0]
+            low = luck.sort_values("Şans").iloc[0]
+            cards.append(insight_card("🍀", "En şanslı", top["Takım"], f"Şans {float(top['Şans']):+.1f} galibiyet"))
+            cards.append(insight_card("🌧️", "En şanssız", low["Takım"], f"Şans {float(low['Şans']):+.1f} galibiyet"))
+    except Exception:
+        pass
+    try:
+        form = form_table(details, last=5)
+        if not form.empty and "Takım" in form.columns:
+            row = form.iloc[0]
+            last_col = next((c for c in form.columns if str(c).startswith("Son ")), None)
+            detail = f"{row[last_col]}" if last_col else ""
+            if "Form puanı" in form.columns:
+                detail = (detail + f" · {int(row['Form puanı'])} puan").strip(" ·")
+            cards.append(insight_card("🔥", "Formda (son 5)", row["Takım"], detail))
+    except Exception:
+        pass
+    try:
+        awards = season_awards(details)
+        rec = next((a for a in awards if "yüksek skor" in str(a.get("Ödül", ""))), None)
+        if rec:
+            cards.append(insight_card("🚀", "Sezon rekoru", rec.get("Takım", ""), rec.get("Detay", "")))
+    except Exception:
+        pass
+    return cards
+
+
+_cards = _insight_cards()
+if _cards:
+    for i in range(0, len(_cards), 4):
+        cols = st.columns(4)
+        for col, html_card in zip(cols, _cards[i:i + 4]):
+            col.markdown(html_card, unsafe_allow_html=True)
+    st.write("")
 
 SECTIONS = ["👥 Takım kadroları", "📈 Takım karşılaştırma", "💡 Lig içgörüleri", "🔬 Teknik analiz"]
 section = st.segmented_control("Bölüm", SECTIONS, default=SECTIONS[0], key="stats_section", label_visibility="collapsed")

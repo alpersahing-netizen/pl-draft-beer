@@ -246,3 +246,49 @@ def render_squad(
         st.caption("Auto-sub: " + "; ".join(score.substitutions))
 
 
+
+
+# ---------------------------------------------------------------- sade arayüz yardımcıları
+import html as _html
+
+
+def esc(value: Any) -> str:
+    """Takım/lig adlarını HTML'e güvenli basmak için."""
+    return _html.escape(str(value if value is not None else ""), quote=True)
+
+
+UI_CSS = """<style>
+.pdb-hero{border:1px solid rgba(0,168,107,.35);background:rgba(0,168,107,.07);border-radius:16px;padding:14px 16px;margin:.2rem 0 .8rem}
+.pdb-k{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;opacity:.7;font-weight:700}
+.pdb-score{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;margin:6px 0}
+.pdb-score .t{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdb-score .t.r{text-align:right}
+.pdb-score .t.me{color:#00a86b}
+.pdb-score .s{font-size:2rem;font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pdb-bar{height:8px;border-radius:99px;background:rgba(127,127,127,.25);overflow:hidden}
+.pdb-bar i{display:block;height:100%;background:#00a86b}
+.pdb-row2{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.82rem;opacity:.75;margin-top:6px}
+.pdb-mc{border:1px solid rgba(127,127,127,.28);border-radius:14px;padding:10px 12px;margin:.15rem 0 .1rem}
+.pdb-mc.mine{border-color:#00a86b;box-shadow:0 0 0 1px #00a86b inset}
+.pdb-mc .st{display:flex;justify-content:space-between;font-size:.75rem;opacity:.7}
+.pdb-mc .pdb-score .s{font-size:1.45rem}
+.pdb-ic{border:1px solid rgba(127,127,127,.28);border-radius:14px;padding:10px 12px;min-height:104px}
+.pdb-ic .e{font-size:1.2rem}
+.pdb-ic .h{font-size:.68rem;text-transform:uppercase;letter-spacing:.05em;opacity:.7;font-weight:700;margin-top:2px}
+.pdb-ic .b{font-weight:800;font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdb-ic .d{font-size:.8rem;opacity:.75}
+.pdb-gw{text-align:center;font-weight:800;font-size:1.05rem;white-space:nowrap;padding:0 .4rem}
+@media (max-width:640px){.pdb-score .s{font-size:1.6rem}.pdb-mc .pdb-score .s{font-size:1.25rem}}
+</style>"""
+
+
+def score_html(home: str, away: str, score: str, me_side: int | None = None) -> str:
+    h_cls = "t me" if me_side == 1 else "t"
+    a_cls = "t r me" if me_side == 2 else "t r"
+    return (f'<div class="pdb-score"><span class="{h_cls}">{esc(home)}</span>'
+            f'<span class="s">{esc(score)}</span><span class="{a_cls}">{esc(away)}</span></div>')
+
+
+def insight_card(icon: str, head: str, big: Any, detail: Any) -> str:
+    return (f'<div class="pdb-ic"><div class="e">{esc(icon)}</div><div class="h">{esc(head)}</div>'
+            f'<div class="b">{esc(big)}</div><div class="d">{esc(detail)}</div></div>')

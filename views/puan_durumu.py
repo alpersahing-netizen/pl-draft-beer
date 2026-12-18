@@ -9,11 +9,30 @@ import streamlit as st
 from fpldraft.analytics import entry_name, h2h_results, projected_h2h_table
 from fpldraft.api import DraftAPIError
 from fpldraft.scoring import effective_live_stats, player_indexes
-from fpldraft.ui import ctx, left_text, load_details, load_live_bundle
+from fpldraft.ui import ctx, esc, left_text, load_details, load_live_bundle, score_html
 
 C = ctx()
 league_id, event, entry_pairs = C["league_id"], C["event"], C["entry_pairs"]
 entries, entry_ids = C["entries"], C["entry_ids"]
+my_le = C["my_league_entry_id"]
+
+
+def _remaining(counts: dict | None) -> int:
+    if not counts:
+        return 0
+    return int(counts.get("playing", 0)) + int(counts.get("to_play", 0))
+
+
+def _live_win_prob(me: int, opp: int, me_left: int, opp_left: int) -> int:
+    """Kaba canlı olasılık: fark ve kalan oyuncu sayısına göre (lojistik). Bitmiş maçta kesin sonuç."""
+    import math
+
+    diff = me - opp
+    if me_left + opp_left == 0:
+        return 100 if diff > 0 else (0 if diff < 0 else 50)
+    spread = 4.5 * math.sqrt(me_left + opp_left)
+    p = 1 / (1 + math.exp(-diff / max(spread, 1.0) * 1.7))
+    return int(round(min(0.99, max(0.01, p)) * 100))
 
 @st.fragment(run_every=60)
 def render_live_section() -> None:
@@ -30,33 +49,83 @@ def render_live_section() -> None:
     fixtures = bundle["fixtures"]
     playing = sum(bool(row.get("started")) and not bool(row.get("finished")) for row in fixtures)
     finished = sum(bool(row.get("finished")) for row in fixtures)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Canlı toplam", total_live)
-    c2.metric("Oynanan maç", playing)
-    c3.metric("Biten maç", finished)
-    c4.metric("Proj. bonuslu oyuncu", sum(bundle["provisional"].values()))
+    # ------------------------------------------------ Senin maçın
+    if not h2h.empty and {"entry_1", "entry_2"} <= set(h2h.columns):
+        mine = h2h[(h2h["entry_1"] == my_le) | (h2h["entry_2"] == my_le)]
+        if not mine.empty:
+            m = mine.iloc[0]
+            side = 1 if int(m["entry_1"]) == my_le else 2
+            e1, e2 = int(m["entry_1"]), int(m["entry_2"])
+            s1, s2 = int(scores.get(e1, 0)), int(scores.get(e2, 0))
+            l1, l2 = _remaining(bundle["left"].get(e1)), _remaining(bundle["left"].get(e2))
+            me_s, op_s, me_l, op_l = (s1, s2, l1, l2) if side == 1 else (s2, s1, l2, l1)
+            prob = _live_win_prob(me_s, op_s, me_l, op_l)
+            st.markdown(
+                f'<div class="pdb-hero"><div class="pdb-k">Senin maçın · GW {int(event)}</div>'
+                + score_html(m["Ev"], m["Deplasman"], f"{s1} – {s2}", side)
+                + f'<div class="pdb-bar" aria-hidden="true"><i style="width:{prob}%"></i></div>'
+                f'<div class="pdb-row2"><span>Kazanma olasılığın ~%{prob}</span>'
+                f"<span>Kalan oyuncu: sen {me_l} · rakip {op_l}</span></div></div>",
+                unsafe_allow_html=True,
+            )
+            st.page_link("views/fikstur.py", label="Kadroları sahada gör →", icon="📅")
 
-    st.subheader("Canlı puan durumu")
+    st.markdown(
+        f'<div class="small-note">⚽ {playing} maç oynanıyor · ✅ {finished} maç bitti · ligde canlı toplam {total_live} puan</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.subheader("Puan durumu")
     if table.empty:
         st.warning("Puan durumu verisi boş.")
     else:
         if "entry_id" in table:
-            table = table.assign(**{"Kalan oyuncu": table["entry_id"].map(lambda e: left_text(bundle["left"].get(int(e))))})
-        visible = [column for column in ["#", "Takım", "O", "G", "B", "M", "TP", "PF", "PA", "Canlı GW", "Kalan oyuncu"] if column in table]
-        st.dataframe(table[visible], hide_index=True, width="stretch")
+            table = table.assign(**{"Kalan": table["entry_id"].map(lambda e: left_text(bundle["left"].get(int(e))))})
+            table = table.assign(**{"Takım": [("⭐ " if int(e) == my_le else "") + str(t) for e, t in zip(table["entry_id"], table["Takım"])]})
+        if {"G", "B", "M"} <= set(table.columns):
+            table = table.assign(**{"G-B-M": table["G"].astype(str) + "-" + table["B"].astype(str) + "-" + table["M"].astype(str)})
+        more = st.toggle("Daha fazla sütun", value=False, key="pd_more")
+        base_cols = ["#", "Takım", "G-B-M", "Canlı GW", "TP"]
+        extra_cols = ["O", "PF", "PA", "Kalan"]
+        visible = [c for c in base_cols + (extra_cols if more else []) if c in table]
+        view = table[visible]
 
-    st.subheader(f"GW {event} H2H")
+        def _hl(row):
+            mine_row = str(row.get("Takım", "")).startswith("⭐ ")
+            return ["background-color: rgba(0,168,107,.14); font-weight: 700" if mine_row else "" for _ in row]
+
+        st.dataframe(
+            view.style.apply(_hl, axis=1),
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "#": st.column_config.NumberColumn("#", width="small"),
+                "Canlı GW": st.column_config.NumberColumn("Canlı", help="Bu haftanın canlı puanı (auto-sub ve geçici bonus dahil)"),
+                "TP": st.column_config.NumberColumn("P", help="Lig puanı (canlı sonuca göre)"),
+                "PF": st.column_config.NumberColumn("PF", help="Atılan toplam puan"),
+                "PA": st.column_config.NumberColumn("PA", help="Yenen toplam puan"),
+            },
+        )
+        st.caption("⭐ senin takımın · Kalan = maçı henüz bitmemiş ilk 11 oyuncusu.")
+
+    st.subheader(f"GW {int(event)} maçları")
     if h2h.empty:
         st.info("Bu GW için H2H eşleşmesi bulunamadı.")
     else:
-        h2h = h2h.assign(
-            **{
-                "Ev kalan": h2h["entry_1"].map(lambda e: left_text(bundle["left"].get(int(e)))),
-                "Dep. kalan": h2h["entry_2"].map(lambda e: left_text(bundle["left"].get(int(e)))),
-            }
-        )
-        st.dataframe(h2h[["Ev", "Ev kalan", "Skor", "Dep. kalan", "Deplasman", "Durum"]], hide_index=True, width="stretch")
-        st.caption("Kalan = auto-sub sonrası ilk 11'de maçı henüz bitmemiş oyuncu sayısı.")
+        rows = list(h2h.iterrows())
+        rows.sort(key=lambda r: 0 if my_le in (int(r[1]["entry_1"]), int(r[1]["entry_2"])) else 1)
+        cols = st.columns(2)
+        for i, (_, m) in enumerate(rows):
+            e1, e2 = int(m["entry_1"]), int(m["entry_2"])
+            side = 1 if e1 == my_le else (2 if e2 == my_le else None)
+            k1, k2 = _remaining(bundle["left"].get(e1)), _remaining(bundle["left"].get(e2))
+            status = str(m.get("Durum", "")) or ""
+            info = f"Kalan {k1} – {k2}" if (k1 or k2) else "Tüm oyuncular bitti"
+            cols[i % 2].markdown(
+                f'<div class="pdb-mc{" mine" if side else ""}"><div class="st"><span>{esc(info)}</span>'
+                f"<span>{esc(status)}</span></div>" + score_html(m["Ev"], m["Deplasman"], m["Skor"], side) + "</div>",
+                unsafe_allow_html=True,
+            )
 
     with st.expander("Canlı otomatik oyuncu değişiklikleri ve bonus ayrıntısı"):
         any_sub = False

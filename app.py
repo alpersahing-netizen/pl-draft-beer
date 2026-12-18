@@ -6,17 +6,17 @@ import streamlit as st
 from fpldraft.analytics import entry_api_id, league_entries
 from fpldraft.api import DraftAPIError
 from fpldraft.scoring import current_event_id
-from fpldraft.ui import load_bootstrap, load_details, load_game, resolve_league
+from fpldraft.ui import UI_CSS, esc, load_bootstrap, load_details, load_game, resolve_league
 
 st.set_page_config(page_title="PL Draft Beer", page_icon="⚽", layout="wide", initial_sidebar_state="collapsed")
 st.markdown(
     """
 <style>
 :root { --accent: #00c77b; }
-.block-container { padding-top: 3.8rem; padding-bottom: 3rem; max-width: 1280px; }
-[data-testid="stMetric"] { background: rgba(0, 199, 123, .08); border: 1px solid rgba(0, 199, 123, .22); padding: .75rem; border-radius: .8rem; }
+.block-container { padding-top: 3.8rem; padding-bottom: 3rem; max-width: 1100px; }
+[data-testid="stMetric"] { background: rgba(0, 168, 107, .06); border: 1px solid rgba(0, 168, 107, .22); padding: .75rem; border-radius: .8rem; }
 .small-note { opacity: .72; font-size: .82rem; }
-.live-dot { display:inline-block; width:.62rem; height:.62rem; border-radius:50%; background:#00c77b; box-shadow:0 0 0 .25rem rgba(0,199,123,.15); margin-right:.45rem; }
+.live-dot { display:inline-block; width:.55rem; height:.55rem; border-radius:50%; background:#00a86b; box-shadow:0 0 0 .22rem rgba(0,168,107,.15); margin-right:.4rem; }
 @media (max-width: 700px) {
   .block-container { padding-left: .75rem; padding-right: .75rem; }
   h1 { font-size: 1.65rem !important; }
@@ -26,25 +26,35 @@ st.markdown(
 [data-testid="stTopNavLink"] { font-weight: 700; }
 .app-head { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin:.1rem 0 .4rem; }
 .app-head .ttl { font-size:1.55rem; font-weight:800; line-height:1.2; }
-.app-head .meta { opacity:.75; font-size:.85rem; }
+.app-head .meta { opacity:.7; font-size:.82rem; }
+.app-head .ttl { font-size:1.35rem; }
 </style>
 """,
     unsafe_allow_html=True,
 )
+st.markdown(UI_CSS, unsafe_allow_html=True)
 
 DEFAULT_TEAM_ID = 21111
 DEFAULT_LEAGUE_ID = 1945
 EXPECTED_LEAGUE = "PL Draft Beer"
 
+# Linkle açılış: ...streamlit.app/?team=12345  (isteğe bağlı &league=1945)
+_qp_team = str(st.query_params.get("team", "")).strip()
+_qp_league = str(st.query_params.get("league", "")).strip()
+link_team = int(_qp_team) if _qp_team.isdigit() and 0 < len(_qp_team) <= 9 and int(_qp_team) > 0 else None
+link_league = _qp_league if _qp_league.isdigit() and 0 < len(_qp_league) <= 9 else ""
+
 with st.sidebar:
     st.header("Lig ayarları")
-    team_id = int(st.number_input("Draft takım ID", min_value=1, value=DEFAULT_TEAM_ID, step=1))
-    expected_name = st.text_input("Beklenen lig adı", value=EXPECTED_LEAGUE)
-    manual_league = st.text_input("Manuel lig ID (yalnızca gerekirse)", value="", help="Normalde boş bırakın; lig takım ID üzerinden çözülür.")
+    team_id = int(st.number_input("Draft takım ID", min_value=1, value=link_team or DEFAULT_TEAM_ID, step=1))
+    expected_name = st.text_input("Beklenen lig adı", value="" if link_team else EXPECTED_LEAGUE)
+    manual_league = st.text_input("Manuel lig ID (yalnızca gerekirse)", value=link_league, help="Normalde boş bırakın; lig takım ID üzerinden çözülür.")
     if st.button("Veriyi şimdi yenile", width="stretch"):
         st.cache_data.clear()
         st.rerun()
     st.caption("Puan durumu 60 saniyede bir yenilenir. API çağrıları kısa süreli önbelleğe alınır. Ayarlar tüm sekmelerde geçerlidir.")
+    st.caption(f"Paylaşılabilir link: sitenin adresinin sonuna **?team={team_id}** ekle.")
+    st.caption("Koyu/açık tema: sağ üstteki ⋮ → Settings → Theme.")
 
 try:
     bootstrap = load_bootstrap()
@@ -59,6 +69,8 @@ try:
         try:
             league_id, league_name, details = resolve_league(team_id, expected_name)
         except DraftAPIError:
+            if link_team:
+                raise
             league_id = DEFAULT_LEAGUE_ID
             details = load_details(league_id)
             league = details.get("league") if isinstance(details.get("league"), dict) else {}
@@ -103,8 +115,8 @@ pages = [
 ]
 nav = st.navigation(pages, position="top")
 st.markdown(
-    f'<div class="app-head"><span class="ttl">⚽ {league_name}</span><span class="meta"><span class="live-dot"></span>'
-    f"GW {event} · Takım ID {team_id} → Lig ID {league_id} · ayarlar: sol üstteki » menüsü</span></div>",
+    f'<div class="app-head"><span class="ttl">⚽ {esc(league_name)}</span><span class="meta"><span class="live-dot"></span>'
+    f"GW {int(event)} · takım {int(team_id)} · ayarlar: sol üstteki »</span></div>",
     unsafe_allow_html=True,
 )
 nav.run()
