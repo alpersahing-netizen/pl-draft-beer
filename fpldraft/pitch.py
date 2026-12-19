@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+from collections import defaultdict
 from typing import Any, Iterable
 
 from fpldraft.scoring import live_index, player_indexes
@@ -27,7 +28,6 @@ STAT_LABELS = {
     "recoveries": "Top kazanma",
     "tackles": "Müdahale",
 }
-
 
 # Kulüp formaları: (gövde, kol, şerit rengi veya None, yaka)
 # Kısa adlar FPL bootstrap "short_name" alanıyla eşleşir.
@@ -107,10 +107,15 @@ def jersey_svg(club: str, goalkeeper: bool = False) -> str:
     )
 
 
-def club_badge(club: str) -> str:
+def _club_color(club: str) -> str:
     body, sleeve, stripe, collar = club_kit(club)
-    bg = next((c for c in (body, stripe, sleeve, collar) if c and c.upper() != "#FFFFFF"), "#e5e7eb")
-    return f'<span class="fpl-clubtag" style="background:{bg};color:{_text_on(bg)}">{html.escape(club)}</span>'
+    return next((c for c in (body, stripe, sleeve, collar) if c and c.upper() != "#FFFFFF"), "#e5e7eb")
+
+
+def club_badge(club: str, text: str | None = None) -> str:
+    """Kulüp renginde küçük etiket. text verilirse etikette o yazılır (örn. 'LIV (D)')."""
+    bg = _club_color(club)
+    return f'<span class="fpl-clubtag" style="background:{bg};color:{_text_on(bg)}">{html.escape(text or club)}</span>'
 
 
 PITCH_CSS = """<style>
@@ -128,11 +133,12 @@ background:
 .fpl-p[open] .fpl-name{background:#00c77b;color:#062014}
 .fpl-shirt{height:36px;display:flex;justify-content:center;align-items:flex-end}
 .fpl-shirt svg{width:36px;height:36px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.35))}
-.fpl-clubtag{display:inline-block;margin-top:2px;padding:0 5px;border-radius:6px;font-size:.6rem;font-weight:800;letter-spacing:.03em;box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.fpl-clubtag{display:inline-block;margin-top:2px;padding:0 5px;border-radius:6px;font-size:.6rem;font-weight:800;letter-spacing:.03em;box-shadow:0 1px 2px rgba(0,0,0,.35);white-space:nowrap}
+.fpl-fxnone{display:inline-block;margin-top:2px;padding:0 5px;border-radius:6px;font-size:.6rem;font-weight:700;background:#e5e7eb;color:#334155}
 .fpl-name{background:#0f1b2d;color:#fff;font-size:.68rem;font-weight:600;padding:2px 3px;border-radius:4px 4px 0 0;
 white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fpl-pts{background:#00c77b;color:#062014;font-size:.74rem;font-weight:800;padding:1px 3px;border-radius:0 0 4px 4px}
-.fpl-club{line-height:1}
+.fpl-club{line-height:1;display:flex;flex-wrap:wrap;justify-content:center;gap:2px}
 .fpl-p.subin .fpl-pts{background:#ffd54a}
 .fpl-p.subout summary{opacity:.45}
 .fpl-p.idle .fpl-pts{background:#9aa7b0}
@@ -150,9 +156,9 @@ font-size:.72rem;box-shadow:0 8px 24px rgba(0,0,0,.6)}
 .fpl-pop .hint{opacity:.6;font-size:.62rem;margin-top:3px}
 .fpl-bench{display:flex;justify-content:space-evenly;gap:4px;margin:.1rem 0 .3rem;padding:6px 4px;border-radius:10px;
 background:rgba(127,127,127,.16)}
-.fpl-bench .fpl-club{color:inherit;opacity:.75}
 .fpl-legend{font-size:.68rem;opacity:.75;margin-bottom:.6rem}
-@media (max-width:700px){.fpl-name{font-size:.6rem}.fpl-pts{font-size:.66rem}.fpl-shirt svg{width:30px;height:30px}.fpl-shirt{height:30px}}
+@media (max-width:700px){.fpl-name{font-size:.6rem}.fpl-pts{font-size:.66rem}.fpl-shirt svg{width:30px;height:30px}.fpl-shirt{height:30px}
+.fpl-clubtag,.fpl-fxnone{font-size:.55rem;padding:0 3px}}
 </style>"""
 
 
@@ -213,7 +219,7 @@ def point_breakdown(
     return lines
 
 
-def _popup(name: str, lines: list[dict[str, Any]], total: str, bps: int) -> str:
+def _popup(name: str, lines: list[dict[str, Any]], total: str, bps: int, upcoming: str = "") -> str:
     body, last = [], None
     for line in lines:
         if line["Maç"] != last:
@@ -222,7 +228,8 @@ def _popup(name: str, lines: list[dict[str, Any]], total: str, bps: int) -> str:
         label = line["Kalem"] + (f' ({line["Değer"]})' if line["Kalem"] != "Bonus" else "")
         body.append(f"<tr><td>{html.escape(label)}</td><td>{line['Puan']:+d}</td></tr>")
     if not lines:
-        body.append('<tr><td colspan="2">Bu GW henüz/hiç oynamadı.</td></tr>')
+        msg = f"Maçı henüz başlamadı: {upcoming}" if upcoming else "Bu GW henüz/hiç oynamadı."
+        body.append(f'<tr><td colspan="2">{html.escape(msg)}</td></tr>')
     body.append(f'<tr class="tot"><td>Toplam · BPS {bps}</td><td>{html.escape(total)}</td></tr>')
     return (f'<div class="fpl-pop"><b>{html.escape(name)}</b><table>{"".join(body)}</table>'
             '<div class="hint">Kapatmak için oyuncuya tekrar tıkla</div></div>')
@@ -238,7 +245,11 @@ def build_pitch_html(
     live_payload: dict[str, Any] | None = None,
     fixtures: list[dict[str, Any]] | None = None,
 ) -> str:
-    """picks: /entry/{id}/event/{gw}; stats: effective_live_stats çıktısı."""
+    """picks: /entry/{id}/event/{gw}; stats: effective_live_stats çıktısı.
+
+    Oyuncu kartının altında kulüp adı yazılmaz (forma zaten kulübü gösterir).
+    Maçı henüz başlamamış oyuncunun altına rakip ve ev/deplasman yazılır: 'LIV (D)'.
+    """
     players, names = player_indexes(bootstrap)
     clubs = _club_names(bootstrap)
     sub_in, sub_out = set(auto_subbed_in), set(auto_subbed_out)
@@ -247,6 +258,34 @@ def build_pitch_html(
         key=lambda p: int(p.get("position") or 99),
     )
 
+    # kulüp → bu GW'deki maçları (maç, evde mi)
+    team_fixtures: dict[int, list[tuple[dict[str, Any], bool]]] = defaultdict(list)
+    for fx in fixtures or []:
+        if not isinstance(fx, dict):
+            continue
+        if fx.get("team_h") is not None:
+            team_fixtures[int(fx["team_h"])].append((fx, True))
+        if fx.get("team_a") is not None:
+            team_fixtures[int(fx["team_a"])].append((fx, False))
+
+    def upcoming(team_id: int) -> tuple[str, str]:
+        """(HTML etiket, düz metin) — sadece başlamamış maçlar için."""
+        if not fixtures:
+            return "", ""
+        items = team_fixtures.get(team_id, [])
+        if not items:
+            return '<span class="fpl-fxnone">Maç yok</span>', "maç yok"
+        pending = [(fx, home) for fx, home in items if not fx.get("started")]
+        if not pending:
+            return "", ""
+        tags, texts = [], []
+        for fx, home in pending:
+            opp = clubs.get(int(fx["team_a"] if home else fx["team_h"]), "?")
+            label = f"{opp} ({'E' if home else 'D'})"
+            tags.append(club_badge(opp, label))
+            texts.append(label)
+        return "".join(tags), ", ".join(texts)
+
     def etype(pick: dict[str, Any]) -> int:
         return int(players.get(int(pick["element"]), {}).get("element_type") or 0)
 
@@ -254,7 +293,8 @@ def build_pitch_html(
         el_id = int(pick["element"])
         player = players.get(el_id, {})
         name = names.get(el_id, str(el_id))
-        club = clubs.get(int(player.get("team") or 0), "")
+        team_id = int(player.get("team") or 0)
+        club = clubs.get(team_id, "")
         values = stats.get(el_id)
         mins = int((values or {}).get("minutes") or 0)
         pts = str(int(values.get("points") or 0)) if (values is not None and has_live_data) else "—"
@@ -267,18 +307,19 @@ def build_pitch_html(
             cls.append("idle")
         shirt = jersey_svg(club, goalkeeper=etype(pick) == 1)
         lines = point_breakdown(el_id, bootstrap, live_payload or {}, fixtures or [], stats) if has_live_data else []
+        tag_html, tag_text = upcoming(team_id)
+        under = f'<div class="fpl-club">{tag_html}</div>' if tag_html else ""
         return (
-            f'<details name="fpl-detail" class="{" ".join(cls)}"><summary title="{html.escape(name)} · {mins} dk · detay için tıkla">'
+            f'<details name="fpl-detail" class="{" ".join(cls)}"><summary title="{html.escape(name)} ({html.escape(club)}) · {mins} dk · detay için tıkla">'
             f'<div class="fpl-shirt">{shirt}</div>'
             f'<div class="fpl-name">{html.escape(name)}{mark}</div>'
             f'<div class="fpl-pts">{pts}</div>'
-            f'<div class="fpl-club">{club_badge(club)}</div></summary>'
-            f'{_popup(name, lines, pts, int((values or {}).get("bps") or 0))}</details>'
+            f"{under}</summary>"
+            f'{_popup(name, lines, pts, int((values or {}).get("bps") or 0), tag_text)}</details>'
         )
 
     starters = [p for p in rows if int(p.get("position") or 99) <= 11]
     bench = [p for p in rows if int(p.get("position") or 99) > 11]
-
     lines_html = []
     for pos in POS_ORDER:
         group = [p for p in starters if etype(p) == pos]
@@ -287,10 +328,9 @@ def build_pitch_html(
     other = [p for p in starters if etype(p) not in POS_ORDER]
     if other:
         lines_html.append('<div class="fpl-row">' + "".join(card(p) for p in other) + "</div>")
-
     out = '<div class="fpl-pitch">' + "".join(lines_html) + "</div>"
     if bench:
         out += '<div class="fpl-bench">' + "".join(card(p) for p in bench) + "</div>"
     out += ('<div class="fpl-legend">Oyuncuya tıkla: puan detayı · ⬅ soluk: auto-sub ile çıktı · '
-            "➡ sarı: auto-sub ile girdi · gri puan: henüz/hiç oynamadı</div>")
+            "➡ sarı: auto-sub ile girdi · gri puan: henüz/hiç oynamadı · <b>LIV (D)</b>: başlamamış maçı (E = ev, D = deplasman)</div>")
     return out

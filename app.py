@@ -1,4 +1,4 @@
-"""PL Draft Beer • giriş noktası: ortak ayarlar + üst menü (Puan durumu / Fikstür / İstatistik / Tahmin)."""
+"""PL Draft Beer • giriş noktası: ortak ayarlar (yan menü) + sayfanın üstünde sabit menü."""
 from __future__ import annotations
 
 import streamlit as st
@@ -13,7 +13,7 @@ st.markdown(
     """
 <style>
 :root { --accent: #00c77b; }
-.block-container { padding-top: 3.8rem; padding-bottom: 3rem; max-width: 1100px; }
+.block-container { padding-top: 3.2rem; padding-bottom: 3rem; max-width: 1100px; }
 [data-testid="stMetric"] { background: rgba(0, 168, 107, .06); border: 1px solid rgba(0, 168, 107, .22); padding: .75rem; border-radius: .8rem; }
 .small-note { opacity: .72; font-size: .82rem; }
 .live-dot { display:inline-block; width:.55rem; height:.55rem; border-radius:50%; background:#00a86b; box-shadow:0 0 0 .22rem rgba(0,168,107,.15); margin-right:.4rem; }
@@ -22,12 +22,19 @@ st.markdown(
   h1 { font-size: 1.65rem !important; }
   [data-testid="stMetricValue"] { font-size: 1.35rem; }
 }
-/* üst menü sekmeleri */
-[data-testid="stTopNavLink"] { font-weight: 700; }
-.app-head { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin:.1rem 0 .4rem; }
-.app-head .ttl { font-size:1.55rem; font-weight:800; line-height:1.2; }
+.app-head { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin:.1rem 0 .3rem; }
+.app-head .ttl { font-size:1.35rem; font-weight:800; line-height:1.2; }
 .app-head .meta { opacity:.7; font-size:.82rem; }
-.app-head .ttl { font-size:1.35rem; }
+/* üst menü: telefonda da tek satır, gerekirse yana kayar */
+.st-key-topnav { flex-wrap: nowrap !important; overflow-x: auto; gap: .3rem !important; padding: .1rem 0 .35rem;
+  border-bottom: 1px solid rgba(127,127,127,.22); margin-bottom: .5rem; scrollbar-width: none; }
+.st-key-topnav::-webkit-scrollbar { display: none; }
+.st-key-topnav [data-testid="stPageLink"] a { padding: .3rem .65rem; border-radius: 999px; white-space: nowrap; }
+.st-key-topnav [data-testid="stPageLink"] a p { font-weight: 700; font-size: .92rem; }
+@media (max-width: 640px) {
+  .st-key-topnav [data-testid="stPageLink"] a { padding: .28rem .45rem; }
+  .st-key-topnav [data-testid="stPageLink"] a p { font-size: .82rem; }
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -44,6 +51,7 @@ _qp_league = str(st.query_params.get("league", "")).strip()
 link_team = int(_qp_team) if _qp_team.isdigit() and 0 < len(_qp_team) <= 9 and int(_qp_team) > 0 else None
 link_league = _qp_league if _qp_league.isdigit() and 0 < len(_qp_league) <= 9 else ""
 
+# Yan menüde yalnızca lig/takım ayarları (sayfa menüsü üstte).
 with st.sidebar:
     st.header("Lig ayarları")
     team_id = int(st.number_input("Draft takım ID", min_value=1, value=link_team or DEFAULT_TEAM_ID, step=1))
@@ -52,7 +60,7 @@ with st.sidebar:
     if st.button("Veriyi şimdi yenile", width="stretch"):
         st.cache_data.clear()
         st.rerun()
-    st.caption("Puan durumu 60 saniyede bir yenilenir. API çağrıları kısa süreli önbelleğe alınır. Ayarlar tüm sekmelerde geçerlidir.")
+    st.caption("Puan durumu 60 saniyede bir yenilenir. Ayarlar tüm sayfalarda geçerlidir.")
     st.caption(f"Paylaşılabilir link: sitenin adresinin sonuna **?team={team_id}** ekle.")
     st.caption("Koyu/açık tema: sağ üstteki ⋮ → Settings → Theme.")
 
@@ -107,16 +115,22 @@ st.session_state["ctx"] = {
     "my_league_entry_id": my_league_entry_id,
 }
 
-pages = [
-    st.Page("views/puan_durumu.py", title="Puan durumu", icon="🏆", default=True),
+PAGES = [
+    st.Page("views/puan_durumu.py", title="Puan", icon="🏆", default=True),
     st.Page("views/fikstur.py", title="Fikstür", icon="📅"),
-    st.Page("views/istatistik.py", title="İstatistik", icon="📊"),
+    st.Page("views/takim.py", title="Takım", icon="👥"),
+    st.Page("views/oyuncu.py", title="Oyuncu", icon="⭐"),
     st.Page("views/tahmin.py", title="Tahmin", icon="🔮"),
 ]
-nav = st.navigation(pages, position="top")
+# Streamlit'in kendi menüsü gizli: dar ekranda yan menüye kaçmasın diye kendi üst menümüzü çiziyoruz.
+nav = st.navigation(PAGES, position="hidden")
+bar = st.container(horizontal=True, key="topnav", gap="small", vertical_alignment="center")
+for page in PAGES:
+    bar.page_link(page, label=page.title, icon=page.icon)
+
 st.markdown(
     f'<div class="app-head"><span class="ttl">⚽ {esc(league_name)}</span><span class="meta"><span class="live-dot"></span>'
-    f"GW {int(event)} · takım {int(team_id)} · ayarlar: sol üstteki »</span></div>",
+    f"GW {int(event)} · takım {int(team_id)} · lig/takım değiştir: sol üstteki »</span></div>",
     unsafe_allow_html=True,
 )
 nav.run()

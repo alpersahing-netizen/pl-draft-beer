@@ -1,6 +1,7 @@
-"""Ortak veri yükleyiciler ve kadro/saha çizimi (tüm sekmeler kullanır)."""
+"""Ortak veri yükleyiciler, kadro/saha çizimi ve sade arayüz yardımcıları (tüm sekmeler kullanır)."""
 from __future__ import annotations
 
+import html as _html
 import itertools
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -61,7 +62,6 @@ def load_live_bundle(league_id: int, event: int, entry_pairs: tuple[tuple[int, i
                 picks_by_entry[entry_id] = future.result()
             except Exception as exc:  # Keep the rest of the league visible.
                 errors[entry_id] = str(exc)
-
     scores: dict[int, int] = {}
     bench: dict[int, int] = {}
     substitutions: dict[int, list[str]] = {}
@@ -117,10 +117,7 @@ def load_comparison_data(entry_pairs: tuple[tuple[int, int], ...], gameweeks: tu
             try:
                 picks[key] = future.result()
             except DraftAPIError:
-                # A future GW or a postponed/blank edge case should not remove
-                # the valid comparison rows.
                 continue
-
     return {"event_points": event_points, "picks": picks}
 
 
@@ -162,13 +159,28 @@ def load_squad_bundle(entry_pairs: tuple[tuple[int, int], ...], event: int) -> d
                 picks[entry_id] = future.result()
             except DraftAPIError as exc:
                 errors[entry_id] = str(exc)
-    return {
-        "bootstrap": bootstrap,
-        "live": live,
-        "fixtures": fixtures,
-        "picks": picks,
-        "errors": errors,
-    }
+    return {"bootstrap": bootstrap, "live": live, "fixtures": fixtures, "picks": picks, "errors": errors}
+
+
+# ---------------------------------------------------------------- kaydırmasız tablo
+_ROW_PX = 35
+
+
+def table(data: Any, *, max_rows: int | None = None, key: str | None = None, **kwargs: Any) -> None:
+    """st.dataframe ama içinde dikey kaydırma olmadan: yükseklik satır sayısına göre ayarlanır.
+
+    Uzun listelerde ilk `max_rows` satır gösterilir; altında 'Tümünü göster' düğmesi çıkar.
+    """
+    kwargs.pop("height", None)
+    frame = data if isinstance(data, pd.DataFrame) else getattr(data, "data", None)
+    n = len(frame) if frame is not None else 0
+    if max_rows and isinstance(data, pd.DataFrame) and n > max_rows:
+        show_all = st.toggle(f"Tümünü göster ({n})", value=False, key=key or f"tbl_{id(data)}")
+        if not show_all:
+            data = data.head(max_rows)
+            n = max_rows
+    kwargs.setdefault("width", "stretch")
+    st.dataframe(data, height=_ROW_PX * (max(n, 1) + 1) + 3, **kwargs)
 
 
 _DETAIL_KEYS = itertools.count()
@@ -179,8 +191,10 @@ def render_squad(
     team_name: str,
     bundle: dict[str, Any],
     official_points: int | None = None,
+    show_title: bool = True,
 ) -> None:
-    st.subheader(team_name)
+    if show_title:
+        st.subheader(team_name)
     picks = bundle["picks"].get(entry_id)
     if picks is None:
         st.warning("Bu takımın seçilen GW kadrosu alınamadı.")
@@ -193,13 +207,19 @@ def render_squad(
         None,
     )
     if official_points is not None:
-        st.metric("Toplam GW puanı", official_points)
+        total_label, total_value = "GW puanı", official_points
     elif view["points_available"]:
-        st.metric("Toplam canlı GW puanı", score.points)
+        total_label, total_value = "Canlı GW puanı", score.points
     elif recorded_pick_points is not None:
-        st.metric("Toplam GW puanı", recorded_pick_points)
+        total_label, total_value = "GW puanı", recorded_pick_points
+    else:
+        total_label, total_value = None, None
+    if total_label:
+        st.markdown(f'<div class="small-note"><b>{esc(team_name)}</b> · {total_label}: <b>{int(total_value)}</b></div>',
+                    unsafe_allow_html=True)
     else:
         st.info("Bu GW için oyuncu puanları henüz API'de mevcut değil.")
+
     pitch_stats: dict = {}
     try:
         pitch_stats = effective_live_stats(bundle["bootstrap"], bundle["live"], bundle["fixtures"])
@@ -219,39 +239,35 @@ def render_squad(
         )
     except Exception as exc:  # Saha çizilemezse tablolar yine görünsün.
         st.caption(f"Saha görünümü oluşturulamadı: {exc}")
-    if view["points_available"] and pitch_stats:
-        _, player_names = player_indexes(bundle["bootstrap"])
-        ordered = [
-            int(p["element"])
-            for p in sorted(picks.get("picks", []), key=lambda p: int(p.get("position") or 99))
-            if isinstance(p, dict) and p.get("element") is not None
-        ]
-        with st.expander("Oyuncu puan detayı"):
+    if score.substitutions:
+        st.caption("Auto-sub: " + "; ".join(score.substitutions))
+
+    with st.expander("Tablo görünümü ve oyuncu puan detayı"):
+        if view["points_available"] and pitch_stats:
+            _, player_names = player_indexes(bundle["bootstrap"])
+            ordered = [
+                int(p["element"])
+                for p in sorted(picks.get("picks", []), key=lambda p: int(p.get("position") or 99))
+                if isinstance(p, dict) and p.get("element") is not None
+            ]
             chosen = st.selectbox(
-                "Oyuncu",
+                "Oyuncu puan detayı",
                 ordered,
                 format_func=lambda e: f"{player_names.get(e, e)} · {int((pitch_stats.get(e) or {}).get('points') or 0)} puan",
                 key=f"detail_{entry_id}_{next(_DETAIL_KEYS)}",
             )
             detail = point_breakdown(chosen, bundle["bootstrap"], bundle["live"], bundle["fixtures"], pitch_stats)
             if detail:
-                st.dataframe(pd.DataFrame(detail), hide_index=True, width="stretch")
+                table(pd.DataFrame(detail), hide_index=True)
             else:
                 st.caption("Bu oyuncu için bu GW'de puan kalemi yok.")
-    st.markdown("**İlk 11 · GK / DEF / MID / FWD**")
-    st.dataframe(pd.DataFrame(view["starters"]), hide_index=True, width="stretch")
-    st.markdown("**Yedekler · GK / DEF / MID / FWD**")
-    st.dataframe(pd.DataFrame(view["bench"]), hide_index=True, width="stretch")
-    if score.substitutions:
-        st.caption("Auto-sub: " + "; ".join(score.substitutions))
-
-
+        st.markdown("**İlk 11 · GK / DEF / MID / FWD**")
+        table(pd.DataFrame(view["starters"]), hide_index=True)
+        st.markdown("**Yedekler · GK / DEF / MID / FWD**")
+        table(pd.DataFrame(view["bench"]), hide_index=True)
 
 
 # ---------------------------------------------------------------- sade arayüz yardımcıları
-import html as _html
-
-
 def esc(value: Any) -> str:
     """Takım/lig adlarını HTML'e güvenli basmak için."""
     return _html.escape(str(value if value is not None else ""), quote=True)
@@ -278,7 +294,15 @@ UI_CSS = """<style>
 .pdb-ic .b{font-weight:800;font-size:1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pdb-ic .d{font-size:.8rem;opacity:.75}
 .pdb-gw{text-align:center;font-weight:800;font-size:1.05rem;white-space:nowrap;padding:0 .4rem}
-@media (max-width:640px){.pdb-score .s{font-size:1.6rem}.pdb-mc .pdb-score .s{font-size:1.25rem}}
+.pdb-mst{display:flex;justify-content:space-between;font-size:.75rem;opacity:.7;margin-bottom:-.35rem}
+.pdb-msc{font-size:1.35rem;font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:center;padding:0 .2rem}
+/* maç kartı (Fikstür): takım adları dokunulabilir düğme */
+[class*="st-key-mc_"]{border:1px solid rgba(127,127,127,.28);border-radius:14px;padding:8px 10px 10px}
+[class*="st-key-mc_mine_"]{border-color:#00a86b;box-shadow:0 0 0 1px #00a86b inset}
+[class*="st-key-mc_"] [data-testid="stButton"] button{min-height:2.4rem;padding:.25rem .5rem;font-weight:700}
+[class*="st-key-mc_"] [data-testid="stButton"] button p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:640px){.pdb-score .s{font-size:1.6rem}.pdb-mc .pdb-score .s{font-size:1.25rem}.pdb-msc{font-size:1.15rem}
+[class*="st-key-mc_"] [data-testid="stButton"] button{font-size:.82rem}}
 </style>"""
 
 

@@ -1,6 +1,7 @@
-"""📅 Fikstür: hafta hafta H2H maç kartları; karta tıklayınca iki kadro sahada (puan detayıyla)."""
+"""📅 Fikstür: hafta hafta H2H maç kartları. Takım adına dokununca o takımın kadrosu sahada açılır."""
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
 from fpldraft.analytics import entry_api_id, entry_name, h2h_results
@@ -25,10 +26,11 @@ gw_options = sorted(set(all_match_gws) | {event})
 if st.session_state.get("fx_league") != league_id or st.session_state.get("fx_gw") not in gw_options:
     st.session_state["fx_gw"] = event if event in gw_options else gw_options[-1]
     st.session_state["fx_league"] = league_id
+    st.session_state["fx_open"] = {}
 idx = gw_options.index(st.session_state["fx_gw"])
-
 selected_gw = int(st.session_state["fx_gw"])
 label = "canlı" if selected_gw == event else ("bitti" if selected_gw < event else "gelecek")
+
 bar = st.container(horizontal=True, wrap=False, horizontal_alignment="center", vertical_alignment="center", gap="small")
 if bar.button("‹", key="fx_prev", disabled=idx == 0, help="Önceki hafta"):
     st.session_state["fx_gw"] = gw_options[idx - 1]
@@ -41,7 +43,7 @@ if bar.button("Bu hafta", key="fx_now", disabled=selected_gw == event):
     st.session_state["fx_gw"] = event
     st.rerun()
 
-# ---------------------------------------------------------- maç kartları
+# ---------------------------------------------------------- maç verisi
 try:
     initial_live = load_live_bundle(league_id, event, entry_pairs)
     h2h_frame = h2h_results(details, selected_gw, initial_live["scores"] if selected_gw == event else None)
@@ -67,6 +69,21 @@ if selected_gw > event:
         )
     st.stop()
 
+# Açık kadro: {gw: (entry_1, entry_2, side) | None}. İlk açılışta senin maçında senin kadron açık gelir.
+open_map: dict = st.session_state.setdefault("fx_open", {})
+if selected_gw not in open_map:
+    mine_row = next((m for _, m in rows if my_le in (int(m["entry_1"]), int(m["entry_2"]))), None)
+    open_map[selected_gw] = (
+        (int(mine_row["entry_1"]), int(mine_row["entry_2"]), 1 if int(mine_row["entry_1"]) == my_le else 2)
+        if mine_row is not None else None
+    )
+
+
+def _toggle(gw: int, e1: int, e2: int, side: int) -> None:
+    current = st.session_state["fx_open"].get(gw)
+    st.session_state["fx_open"][gw] = None if current == (e1, e2, side) else (e1, e2, side)
+
+
 match_entry_ids = sorted(set(h2h_frame["entry_1"]) | set(h2h_frame["entry_2"]))
 match_pairs = tuple((e, entry_api_id(entries[e])) for e in match_entry_ids if e in entries)
 try:
@@ -75,28 +92,37 @@ except DraftAPIError as exc:
     st.warning(f"Kadrolar alınamadı: {exc}")
     match_squads = None
 
+st.caption("Kadroyu görmek için takım adına dokun. Tekrar dokununca kapanır.")
 for _, match in rows:
     e1, e2 = int(match["entry_1"]), int(match["entry_2"])
-    side = 1 if e1 == my_le else (2 if e2 == my_le else None)
-    status = esc(match.get("Durum", "") or "")
-    st.markdown(
-        f'<div class="pdb-mc{" mine" if side else ""}"><div class="st"><span>{"⭐ Senin maçın" if side else ""}</span>'
-        f"<span>{status}</span></div>" + score_html(match["Ev"], match["Deplasman"], match["Skor"], side) + "</div>",
+    mine = my_le in (e1, e2)
+    opened = open_map.get(selected_gw)
+    open_side = opened[2] if opened and opened[:2] == (e1, e2) else None
+    name1 = entry_name(entries.get(e1, {"id": e1}))
+    name2 = entry_name(entries.get(e2, {"id": e2}))
+    card = st.container(key=f"mc_{'mine_' if mine else ''}{selected_gw}_{e1}_{e2}")
+    card.markdown(
+        f'<div class="pdb-mst"><span>{"⭐ Senin maçın" if mine else "&nbsp;"}</span><span>{esc(match.get("Durum", "") or "")}</span></div>',
         unsafe_allow_html=True,
     )
-    if match_squads is None:
-        continue
-    with st.expander("Sahada gör", expanded=bool(side)):
-        columns = st.columns(2)
-        for column, s in zip(columns, (1, 2), strict=True):
-            match_entry_id = int(match[f"entry_{s}"])
-            recorded_points = (
-                int(match[f"points_{s}"]) if selected_gw != event or bool(match["finished"]) else None
-            )
-            with column:
-                render_squad(
-                    match_entry_id,
-                    entry_name(entries.get(match_entry_id, {"id": match_entry_id})),
-                    match_squads,
-                    recorded_points,
-                )
+    row = card.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small")
+    row.button(
+        ("⭐ " if e1 == my_le else "") + name1, key=f"fx_{selected_gw}_{e1}_{e2}_1", width="stretch",
+        type="primary" if open_side == 1 else "secondary", on_click=_toggle, args=(selected_gw, e1, e2, 1),
+        disabled=match_squads is None,
+    )
+    row.markdown(f'<div class="pdb-msc">{esc(match["Skor"])}</div>', unsafe_allow_html=True, width="content")
+    row.button(
+        ("⭐ " if e2 == my_le else "") + name2, key=f"fx_{selected_gw}_{e1}_{e2}_2", width="stretch",
+        type="primary" if open_side == 2 else "secondary", on_click=_toggle, args=(selected_gw, e1, e2, 2),
+        disabled=match_squads is None,
+    )
+    if open_side and match_squads is not None:
+        shown = e1 if open_side == 1 else e2
+        recorded_points = (
+            int(match[f"points_{open_side}"])
+            if (selected_gw != event or bool(match["finished"])) and pd.notna(match[f"points_{open_side}"])
+            else None
+        )
+        with card:
+            render_squad(shown, entry_name(entries.get(shown, {"id": shown})), match_squads, recorded_points, show_title=False)
