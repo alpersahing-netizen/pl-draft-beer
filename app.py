@@ -40,6 +40,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.markdown(UI_CSS, unsafe_allow_html=True)
+from fpldraft.ui import theme_toggle
+theme_toggle()
 
 DEFAULT_TEAM_ID = 21111
 DEFAULT_LEAGUE_ID = 1945
