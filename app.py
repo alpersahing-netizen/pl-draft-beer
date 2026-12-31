@@ -40,7 +40,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.markdown(UI_CSS, unsafe_allow_html=True)
-from fpldraft.ui import theme_toggle
+from fpldraft.tema import theme_toggle
 theme_toggle()
 
 DEFAULT_TEAM_ID = 21111
